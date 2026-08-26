@@ -27,8 +27,6 @@ A lightweight, low-level Linux container engine implemented in pure C++. Mini Do
 
 ```
 .
-├── phase 1 (Process Isolation Basics)/         # Process creation primitives (fork, execve)
-├── phase 2 (Namespaces - core of containers)/ # Early namespace prototypes
 ├── project - mini docker/
 │   ├── mini_docker.cpp                         # Core C++ container runtime engine
 │   ├── setup_rootfs.sh                         # Script to generate minimal BusyBox rootfs
