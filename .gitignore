@@ -1,0 +1,14 @@
+# Compiled binaries
+mini_docker
+uts_namespace
+fork_execution
+*.o
+*.out
+
+# Generated rootfs
+rootfs/
+
+# OS / Editor artifacts
+.DS_Store
+*.swp
+*~
