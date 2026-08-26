@@ -52,7 +52,7 @@ A lightweight, low-level Linux container engine implemented in pure C++. Mini Do
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/<username>/V4.git
+   git clone https://github.com/vedanshmathur7/V4.git
    cd "V4/project - mini docker"
    ```
 
