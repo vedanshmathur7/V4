@@ -1,121 +1,91 @@
-# Mini Docker (C++ Container Runtime from Scratch) - Final Architectural & Implementation Plan
+# Mini Docker Architecture Specification & Execution Plan
 
-## 1. Executive Summary & Overview
-`Mini Docker` is a lightweight, low-level Linux container engine implemented in pure C++. It demonstrates containerization fundamentals from first principles by leveraging modern Linux kernel features without external dependencies like Docker or runc.
-
-Key capabilities:
-- **Namespace Isolation**: UTS (hostname), PID (process numbering), Mount (filesystem view), IPC (inter-process communication), and Network.
-- **Filesystem Isolation**: Chroot/pivot_root and isolated `/proc` & `/sys` mounts using a minimal BusyBox root filesystem.
-- **Resource Limits (Cgroups v2)**: Memory capping (`memory.max`) and process limits (`pids.max`) to protect the host against resource exhaustion and fork-bombs.
-- **CLI Management**: Intuitive command-line interface supporting custom flags (`--memory`, `--pids`, `--hostname`, `--rootfs`).
-
----
-
-## 2. Technical Architecture & Component Design
+## 1. System Architecture Overview
+Mini Docker is a standalone, lightweight Linux container engine written in C++17. It isolates process execution from the host operating system by leveraging native Linux Kernel primitives including Control Groups v2 (cgroups v2), namespaces, and chroot filesystem switching.
 
 ```
-+-----------------------------------------------------------------------+
-|                            HOST SYSTEM                                |
-|                                                                       |
-|   +---------------------------------------------------------------+   |
-|   |                      mini_docker CLI                          |   |
-|   +---------------------------------------------------------------+   |
-|                                  |                                    |
-|              1. Creates Cgroup v2 (/sys/fs/cgroup/mini_docker_<pid>)  |
-|              2. Invokes clone() with Namespace Flags                  |
-|                                  |                                    |
-|                                  v                                    |
-|   +---------------------------------------------------------------+   |
-|   |                      CHILD PROCESS (PID 1)                    |   |
-|   |                                                               |   |
-|   |  Isolation Layers:                                            |   |
-|   |  - CLONE_NEWUTS  -> sethostname("container-name")            |   |
-|   |  - CLONE_NEWNS   -> MS_PRIVATE propagation + chroot(rootfs)  |   |
-|   |  - CLONE_NEWPID  -> mount private /proc                       |   |
-|   |  - CLONE_NEWIPC  -> Isolated IPC semaphores/shm             |   |
-|   |  - CLONE_NEWNET  -> Isolated network stack                   |   |
-|   |                                                               |   |
-|   |  Execution:                                                   |   |
-|   |  - execvp(cmd, args) -> Replaces PID 1 with /bin/sh or binary |   |
-|   +---------------------------------------------------------------+   |
-|                                  |                                    |
-|              Parent waitpid() & Cgroup Cleanup on exit               |
-+-----------------------------------------------------------------------+
++-------------------------------------------------------------------------------+
+|                                  HOST SYSTEM                                  |
+|                                                                               |
+|   +-----------------------------------------------------------------------+   |
+|   |                           mini_docker CLI                             |   |
+|   +-----------------------------------------------------------------------+   |
+|                                       |                                       |
+|             1. Configures Cgroup v2 (/sys/fs/cgroup/.../mini_docker_<pid>)    |
+|             2. Configures User & Group Mappings (UID 0 Mapping)               |
+|             3. Invokes clone() with Namespace Isolation Flags               |
+|                                       |                                       |
+|                                       v                                       |
+|   +-----------------------------------------------------------------------+   |
+|   |                         CHILD PROCESS (PID 1)                         |   |
+|   |                                                                       |   |
+|   |   Namespaces Applied:                                                 |   |
+|   |   - CLONE_NEWUTS  -> sethostname("container-hostname")                |   |
+|   |   - CLONE_NEWNS   -> MS_PRIVATE propagation + chroot(rootfs)          |   |
+|   |   - CLONE_NEWPID  -> Isolated /proc mount                             |   |
+|   |   - CLONE_NEWIPC  -> Isolated IPC semaphores & shared memory          |   |
+|   |   - CLONE_NEWUSER -> Privileged execution mapping                     |   |
+|   |                                                                       |   |
+|   |   Execution:                                                          |   |
+|   |   - execvp(argv[0], argv) -> Overwrites image with target command     |   |
+|   +-----------------------------------------------------------------------+   |
+|                                       |                                       |
+|             Parent waitpid() & Cgroup Resource Cleanup on Exit                |
++-------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 3. Core System Calls & Kernel Interfaces Used
+## 2. Kernel System Calls & Technical Primitives
 
-| Feature | System Call / Kernel Interface | Purpose |
+| Primitive | Interface / System Call | Purpose |
 | :--- | :--- | :--- |
-| **Process Creation & Isolation** | `clone(child_fn, stack, CLONE_NEWUTS \| CLONE_NEWPID \| CLONE_NEWNS \| CLONE_NEWIPC \| SIGCHLD)` | Spawns container child process with new isolated namespaces |
-| **Hostname Isolation** | `sethostname("container-name", len)` | Changes hostname inside UTS namespace without affecting host |
-| **Mount Isolation** | `mount(NULL, "/", NULL, MS_REC \| MS_PRIVATE, NULL)` | Prevents container mounts/umounts from leaking to host |
-| **Root Filesystem Switch** | `chroot(rootfs)` & `chdir("/")` | Restricts container process filesystem view to the rootfs directory |
-| **Process Visibility** | `mount("proc", "/proc", "proc", 0, NULL)` | Mounts dedicated procfs so `ps` and `top` only show container processes |
-| **Resource Control** | `/sys/fs/cgroup/mini_docker_<pid>/` (`memory.max`, `pids.max`, `cgroup.procs`) | Enforces resource limits via Linux Cgroups v2 |
-| **Process Execution** | `execvp(argv[0], argv)` | Overwrites child process image with target container command |
+| **Namespace Creation** | `clone(child_main, stack, CLONE_NEWUTS \| CLONE_NEWPID \| CLONE_NEWNS \| CLONE_NEWIPC \| CLONE_NEWUSER)` | Instantiates isolated kernel namespace boundaries |
+| **Hostname Isolation** | `sethostname(name, len)` | Changes hostname within UTS namespace |
+| **Mount Isolation** | `mount(NULL, "/", NULL, MS_REC \| MS_PRIVATE, NULL)` | Prevents container mounts from propagating to host |
+| **Root Filesystem Switch** | `chroot(path)` & `chdir("/")` | Confines filesystem access to designated rootfs |
+| **Process Table Visibility** | `mount("proc", "/proc", "proc", 0, NULL)` | Mounts container-private procfs for PID 1 process table |
+| **User ID Mapping** | `/proc/<pid>/uid_map` & `gid_map` | Maps host user ID to root (UID 0) inside container |
+| **Resource Control** | `/sys/fs/cgroup/.../memory.max` & `pids.max` | Restricts memory consumption and maximum process threads |
 
 ---
 
-## 4. Phase-by-Phase Implementation Strategy
+## 3. Implementation Modules
 
-### Phase 1: Environment & RootFS Preparation
-- Download/populate a minimal BusyBox Linux rootfs in `./rootfs` containing standard binaries (`/bin/sh`, `/bin/ls`, `/bin/ps`, `/bin/mkdir`, `/bin/cat`, etc.).
-- Prepare essential directories inside rootfs: `/proc`, `/sys`, `/dev`, `/tmp`.
+### Module 1: Root Filesystem Provisioning (`setup_rootfs.sh`)
+- Constructs a minimal Linux root directory structure (`/bin`, `/dev`, `/etc`, `/proc`, `/sys`, `/tmp`).
+- Installs `busybox` and generates relative applet symlinks for essential utilities (`sh`, `ls`, `ps`, `cat`, etc.).
 
-### Phase 2: C++ CLI & Cgroups v2 Integration
-- Build CLI argument parser in `mini_docker.cpp` handling flags:
-  - `--hostname <name>` (Default: `mini-container`)
-  - `--memory <MB>` (Default: 100MB)
-  - `--pids <max_count>` (Default: 50)
-  - `--rootfs <path>` (Default: `./rootfs`)
-- Write Cgroups v2 controller module:
-  - Create `/sys/fs/cgroup/mini_docker_<pid>/`.
-  - Set `memory.max` in bytes.
-  - Set `pids.max`.
-  - Attach child PID to `cgroup.procs`.
-  - Clean up cgroup directory when container finishes.
-
-### Phase 3: Container Child Setup & Namespace Switching
-- Allocate stack memory (`1MB`) using `malloc`/`mmap` with `MAP_STACK`.
-- Invoke `clone()` with isolated namespace flags.
-- In child process (`child_fn`):
-  1. Set hostname (`sethostname`).
-  2. Set mount propagation to `MS_PRIVATE`.
-  3. `chroot()` to `rootfs` and `chdir("/")`.
-  4. Mount `/proc` so PID 1 has fresh process statistics.
-  5. Execute target command with `execvp`.
-
-### Phase 4: Verification & Screenshots Plan
-Run test scenarios to demonstrate isolation and limits:
-1. **Hostname Isolation Test**: Verify `hostname` inside container vs host.
-2. **PID Isolation Test**: Verify `ps aux` inside container shows PID 1 for `/bin/sh`.
-3. **Cgroup Memory Test**: Verify memory limit by allocating memory exceeding quota.
-4. **Cgroup Fork-Bomb Protection**: Test process limit using a controlled loop.
+### Module 2: Container Runtime Engine (`mini_docker.cpp`)
+- **CLI Parser**: Parses runtime flags `--hostname`, `--memory`, `--pids`, `--rootfs`.
+- **Cgroups v2 Controller**: Dynamically creates cgroup directories under system or delegated user slices, applies memory and pid caps, assigns child PID to `cgroup.procs`, and cleans up upon termination.
+- **Synchronization Pipe**: Synchronizes parent UID/GID mapping with child namespace initialization before `execvp`.
+- **User Interface**: Renders startup banner and colorized initialization logs.
 
 ---
 
-## 5. Verification Commands & Screenshot Guidelines for User
+## 4. Verification & Testing Suite
 
-After compilation (`g++ -O2 -std=c++17 mini_docker.cpp -o mini_docker`), run the following with `sudo ./mini_docker`:
-
-1. **Basic Interactive Shell**:
+1. **Hostname Isolation Test**:
    ```bash
-   sudo ./mini_docker run --hostname container-v1 /bin/sh
-   # Inside container:
-   hostname   # Output: container-v1
-   ps aux     # Output: PID 1 /bin/sh
-   exit
+   ./mini_docker run --hostname container-v1 /bin/hostname
    ```
+   *Expected Result*: Output displays `container-v1` while host hostname remains unchanged.
 
-2. **Memory Limited Container**:
+2. **Process Namespace Isolation Test**:
    ```bash
-   sudo ./mini_docker run --memory 20 /bin/sh
+   ./mini_docker run /bin/ps
    ```
+   *Expected Result*: Output shows only PID 1 (`/bin/ps`) inside the container process table.
 
-3. **PIDs Limited Container**:
+3. **Filesystem Isolation Test**:
    ```bash
-   sudo ./mini_docker run --pids 10 /bin/sh
+   ./mini_docker run /bin/ls -la /
    ```
+   *Expected Result*: Output displays only the isolated BusyBox rootfs directory tree.
+
+4. **Resource Limitation Test**:
+   ```bash
+   ./mini_docker run --memory 50 --pids 10 /bin/sh
+   ```
+   *Expected Result*: Host sets cgroup limits to 50MB memory and 10 PIDs.
